@@ -189,7 +189,7 @@ describe("BlacklistCheckClient", () => {
 
     function playerPlatformInfoPacket(): Buffer {
         return unwrapBuffer(PlayerPlatformInfoPacket.toBuffer({
-            playerId: 0, platformId: "Steam", userId: "player", platformName: "", isHost: false
+            playerId: 0, platformId: "UnknownPC", userId: "player", platformName: "", isHost: false
         }));
     }
 
