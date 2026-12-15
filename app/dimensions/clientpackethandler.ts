@@ -62,6 +62,21 @@ class ClientPacketHandler {
 
   /* Runs the packet through extension handlers and runs any appropriate handlers of this class */
   public handlePacket(client: Client, rawPacket: RawPacket): Buffer | null {
+    // Only Dimensions can originate proxy control packets.
+    if (rawPacket.packetType === 67) return null;
+    const identity = client.admission?.lockedIdentity;
+    if (identity) {
+      if (rawPacket.packetType === 4 || rawPacket.packetType === 68) {
+        const result = Parser.parse(rawPacket.data,false);
+        if (result.TAG !== 'Ok') { client.disconnect('Invalid identity packet.'); return null; }
+        const p = result._0;
+        if ((p.TAG === 'PlayerInfo' && p._0.name !== identity.name) ||
+            (p.TAG === 'ClientUuid' && p._0.uuid !== identity.uuid)) {
+          client.disconnect('Your connection identity cannot change.');
+          return null;
+        }
+      }
+    }
     let priorHandled: boolean = this.runPriorHandlers(client, rawPacket);
     if (priorHandled) {
       return null;

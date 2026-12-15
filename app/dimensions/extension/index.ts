@@ -80,6 +80,26 @@ export type RawSocketWritePostHandler = (
     packet: RawSocketWritePacket
 ) => void;
 
+/** Collected on the client socket before any backend has been contacted. */
+export interface AdmissionContext {
+    socket: Socket;
+    name: string;
+    uuid: string;
+    entryRoute: string;
+    blacklistEnabled: boolean;
+    disconnect: (reason: string) => void;
+}
+
+export interface AdmissionSession {
+    lockedIdentity?: { readonly name: string; readonly uuid: string };
+    /** Only another session with the same key may replace this name's owner. */
+    replacementKey?: string;
+    requireCompletedJoinForTransfer?: boolean;
+    /** Runs before ordinary packet handlers. True consumes the packet.
+     * A promise suspends this backend socket and preserves packet order until it settles. */
+    handleServerPacket?: (server: TerrariaServer, packet: RawPacket) => boolean | Promise<boolean>;
+}
+
 export interface Extension<T = undefined> {
     name: string;
     version: string;
@@ -97,6 +117,9 @@ export interface Extension<T = undefined> {
 
     // Reloading
     reload?: (require: any) => void;
+
+    /** Selected by options.admissionExtension. Return a session to admit or a player-facing reason to deny. */
+    admitClient?: (context: AdmissionContext) => Promise<AdmissionSession | string>;
 
     // Packet Handling
     priorPacketHandlers?: PacketHandler;

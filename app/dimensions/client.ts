@@ -42,7 +42,9 @@ const PRE_READY_QUEUE_LIMIT_REASON = "Connection setup packet queue limit exceed
  * This class handles switching servers and passing data of a single client
  */
 class Client {
+  private static readonly replaceableOwners = new WeakMap<GlobalTracking, Map<string, Client>>();
   private static readonly FORCE_DISCONNECT_TIMEOUT_MS = 3000;
+  public readonly admission?: ClientArgs['admission'];
   public ID: string;
   public options: ConfigOptions;
   public servers: { [id: string]: RoutingServer };
@@ -88,6 +90,7 @@ class Client {
 
   constructor(args: ClientArgs) {
     this.ID = args.id;
+    this.admission = args.admission;
 
     // Options from the config
     this.options = args.options;
@@ -328,12 +331,19 @@ class Client {
    * @param name The name they are wanting to use
    */
   public setName(name: string): void {
+    if (this.admission?.lockedIdentity && this.admission.lockedIdentity.name !== name) {
+      this.disconnect('Your connection identity cannot change.');
+      return;
+    }
     if (this.player.name === name) {
       return;
     }
 
     // Only change when the name is not in use by another client
-    if (this.globalTracking.names[name]) {
+    let owners = Client.replaceableOwners.get(this.globalTracking);
+    const previous = owners?.get(name);
+    const key = this.admission?.replacementKey;
+    if (this.globalTracking.names[name] && !(key && previous?.admission?.replacementKey === key)) {
       this.disconnect(this.options.language.phrases.nameAlreadyOnServer.replace("${name}", name));
       return;
     }
@@ -343,10 +353,16 @@ class Client {
       return;
     }
 
-    if (this.player.name !== "") {
-      delete this.globalTracking.names[this.player.name];
-    }
+    this.releaseName();
 
+    if (key) {
+      if (!owners) {
+        owners = new Map();
+        Client.replaceableOwners.set(this.globalTracking, owners);
+      }
+      owners.set(name, this);
+      if (previous && previous !== this) previous.disconnect('A newer session has connected.');
+    }
     this.player.name = name;
 
     if (name !== "") {
@@ -600,6 +616,10 @@ class Client {
 
   /* Handles switching from one server to another */
   public changeServer(server: RoutingServer, options?: ChangeServerOptions): void {
+    if (this.admission?.requireCompletedJoinForTransfer) {
+      const canTransfer = this.state === ClientState.FullyConnected || this.state === ClientState.Disconnected;
+      if (!this.ingame || this.disconnecting || this.server.afterClosed || !canTransfer) return;
+    }
     this.extraJoinInformation = options?.extraJoinInformation;
     ClearUtils.clearPlayers(this);
     ClearUtils.clearNPCs(this);
@@ -650,8 +670,7 @@ class Client {
       this.server.name = name;
       this.server.isVanilla = isVanilla;
 
-      // Allow name change during this stage
-      this.player.allowedNameChange = true;
+      this.player.allowedNameChange = !this.admission?.lockedIdentity;
 
       // Debuffs are added to try and prevent a bug in Terraria where a weapon/item can be in use and the slot
       // be changed (due to SSC) causing unintended behaviour
@@ -811,8 +830,17 @@ class Client {
       this.server.socket.destroy();
     }
 
+    this.releaseName();
+  }
+
+  private releaseName(): void {
     if (this.getName() !== "") {
-      delete this.globalTracking.names[this.getName()];
+      const owners = Client.replaceableOwners.get(this.globalTracking);
+      const owner = owners?.get(this.getName());
+      if (!owner || owner === this) {
+        delete this.globalTracking.names[this.getName()];
+        owners?.delete(this.getName());
+      }
     }
   }
 }

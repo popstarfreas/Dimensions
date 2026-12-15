@@ -13,7 +13,7 @@ interface BlacklistOkResponse {
 }
 
 type BlacklistResponse = ["Ok", BlacklistOkResponse] | ["Forbidden"];
-const BLACKLIST_REQUEST_TIMEOUT_MS = 10000;
+export const BLACKLIST_REQUEST_TIMEOUT_MS = 10_000;
 
 /**
  * This is the built-in dimensions blacklist integration. It is built for Dark Gaming's API but you can

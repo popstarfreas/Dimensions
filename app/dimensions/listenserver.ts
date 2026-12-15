@@ -28,13 +28,15 @@ import {
 import TcpRttMonitor from './tcprtt/tcprttmonitor.js';
 
 const FORCE_SOCKET_CLOSE_TIMEOUT_MS = 3000;
+// Allow a two-minute interactive approval plus time for the initial and final requests.
+const ADMISSION_TIMEOUT_MS = 130_000;
 
 /**
  * Listens on a specified port and routes users balancing amounts between routing servers it handles
  */
 export class ListenServer {
   public clients: Client[];
-  /** The clients that are currently being checked for whether they are blacklisted */
+  /** Sockets waiting for the blacklist or an admission extension. */
   public checkingClients: BlacklistCheckClient[];
   public servers: { [id: string]: RoutingServer };
   private options: ConfigOptions;
@@ -188,6 +190,7 @@ export class ListenServer {
       this.clients[i].disconnect(this.options.language.phrases.close);
     }
     this.clients = [];
+    for (const pending of this.checkingClients) pending.close();
     this.server.removeListener('error', this.ServerHandleError);
     this.server.close();
 
@@ -535,12 +538,24 @@ export class ListenServer {
       logging: this.logging
     };
 
-    // When the blacklist is enabled, clients must first send their initial data
-    // and then get checked before they are allowed to connect to a server
-    if (this.options.blacklist.enabled && this.blacklist) {
+    const providerName = this.options.admissionExtension;
+    const provider = providerName === undefined ? undefined : this.globalHandlers.extensions[providerName];
+    const admitClient = typeof provider?.admitClient === 'function' ? provider.admitClient.bind(provider) : undefined;
+    if (providerName !== undefined && !admitClient) {
+      if (socketIp) this.decrementConnectionTracker(socketIp);
+      this.disconnectClient(socket, 'Join service unavailable.');
+      return;
+    }
+    if (admitClient || (this.options.blacklist.enabled && this.blacklist)) {
+      if (admitClient && this.checkingClients.length >= 512) {
+        if (socketIp) this.decrementConnectionTracker(socketIp);
+        this.disconnectClient(socket, 'Too many pending joins. Try again later.');
+        return;
+      }
       const configuration = this.options.blacklist;
       const client = new BlacklistCheckClient({
-        blacklist: this.blacklist,
+        blacklist: configuration.enabled ? this.blacklist : undefined,
+        collectFullIdentity: !!admitClient,
         clientArgs,
       });
       let preClientConnectionReleased = false;
@@ -558,18 +573,67 @@ export class ListenServer {
         }
       };
 
-      client.setupCallbacks({
-        clientAcceptedCb: (bufferPacket: Buffer, packetsReceived: RawPacket[]) => {
+      const accept = async (partial: Buffer, packets: RawPacket[]) => {
+        if (!admitClient) {
           finishBlacklistCheck(false);
-          this.setupNewClient(clientArgs, bufferPacket, packetsReceived);
-        },
+          this.setupNewClient(clientArgs, partial, packets);
+          return;
+        }
+        let admitted: Client | undefined;
+        let rejected = false;
+        let stopWaiting!: () => void;
+        const stopped = new Promise<void>(resolve => { stopWaiting = resolve; });
+        const release = () => {
+          rejected = true;
+          stopWaiting();
+          finishBlacklistCheck(true);
+        };
+        const onError = () => socket.destroy();
+        const disconnect = (reason: string) => {
+          if (admitted) admitted.disconnect(reason);
+          else if (!rejected && !socket.destroyed) {
+            release();
+            this.disconnectClient(socket, reason, RawSocketWriteReason.BlacklistCheck);
+          }
+        };
+        socket.once('close', release);
+        socket.once('error', onError);
+        const deadline = setTimeout(() => disconnect('Join approval timed out. Please reconnect.'), ADMISSION_TIMEOUT_MS);
+        try {
+          const approval = admitClient({
+            ...client.character(), entryRoute: clientArgs.server.name,
+            socket, blacklistEnabled: configuration.enabled, disconnect,
+          });
+          const result = await Promise.race([approval, stopped]);
+          if (rejected || socket.destroyed || !socket.writable) return;
+          if (typeof result === 'string') {
+            disconnect(result);
+            return;
+          }
+          if (!result || typeof result !== 'object') throw new Error('Invalid admission result');
+          clientArgs.admission = result;
+          // The real backend assigns its own slot and requests a fresh character upload.
+          admitted = this.setupNewClient(clientArgs, undefined, [packets[0]]);
+          socket.off('close', release);
+          socket.off('error', onError);
+          finishBlacklistCheck(false);
+        } catch (error) {
+          this.logging.error(`Admission extension ${providerName} failed: ${ErrorHelper.toMessage(error)}`);
+          disconnect('Join service unavailable.');
+        } finally {
+          clearTimeout(deadline);
+        }
+      };
+
+      client.setupCallbacks({
+        clientAcceptedCb: accept,
         clientBlacklistedCb: () => {
           finishBlacklistCheck(true);
           this.kickBlacklisted(clientArgs);
         },
         errorCheckingBlacklistCb: (bufferPacket: Buffer, packetsReceived: RawPacket[], e: Error) => {
           this.logging.error(`Error checking blacklist: ${ErrorHelper.toMessage(e)}`);
-          if (configuration.errorPolicy === "DenyJoining") {
+          if (!configuration.enabled || configuration.errorPolicy === "DenyJoining") {
             finishBlacklistCheck(true);
             this.disconnectClient(
               socket,
@@ -578,8 +642,7 @@ export class ListenServer {
               makeDisconnectReason(DisconnectReasonCodes.BlacklistCheckError, ErrorHelper.toMessage(e))
             );
           } else {
-            finishBlacklistCheck(false);
-            this.setupNewClient(clientArgs, bufferPacket, packetsReceived);
+            void accept(bufferPacket, packetsReceived);
           }
         },
         packetErrorCheckingBlacklistCb: (e: Error) => {

@@ -41,6 +41,7 @@ class TerrariaServer {
   public entityTracking!: Entities;
   public isSSC!: boolean;
   public packetQueue!: PacketQueueItem[];
+  private pendingPacketHook = false;
   private bufferPacket!: Buffer;
   private packetQueueBytes!: number;
   private disconnectReason: DisconnectReason | null = null;
@@ -61,6 +62,7 @@ class TerrariaServer {
       y: 0
     };
     this.bufferPacket = Buffer.allocUnsafe(0);
+    this.pendingPacketHook = false;
     this.afterClosed = null;
     this.entityTracking = {
       items: [],
@@ -131,25 +133,35 @@ class TerrariaServer {
 
       // Forward each packet before handling the next one. A later packet's
       // handler may send a synthetic response directly to the client.
+      let consumed = 0;
       for (const packet of entireDataInfo.packets) {
+        consumed += packet.data.length;
         try {
-          const buf = this.getPacketHandler().handlePacket(this, packet, PacketSource.TerrariaServer);
-          if (buf !== null) {
-            if (!this.client.socket.destroyed && this.client.socket.writable) {
-              this.client.sendDirect(buf);
-            } else {
-              this.setDisconnectReason(makeDisconnectReason(
-                DisconnectReasonCodes.ClientDisconnectedFromDimensions,
-                "client socket was already closed"
-              ));
-              this.socket.destroy();
-              return;
-            }
+          const decision = this.client.admission?.handleServerPacket?.(this, packet);
+          if (decision && typeof decision !== 'boolean') {
+            // Later packets (including a partial frame) may already be in this TCP read.
+            const socket = this.socket;
+            this.pendingPacketHook = true;
+            socket.pause();
+            const remaining = entireData.subarray(consumed);
+            this.bufferPacket = Buffer.alloc(0);
+            void decision.then(handled => {
+              if (socket.destroyed || this.socket !== socket || this.client.disconnecting) return;
+              this.pendingPacketHook = false;
+              if (!handled && !this.forwardPacket(packet)) return;
+              if (remaining.length) this.handleData(remaining);
+              // A later asynchronous hook in the same read owns the pause now.
+              if (!this.pendingPacketHook) socket.resume();
+            }).catch(() => {
+              if (this.socket === socket && !socket.destroyed) this.client.disconnect('Join service unavailable.');
+            });
+            return;
           }
+          if (!decision && !this.forwardPacket(packet)) return;
         } catch (e) {
-          if (this.client.options.log.tServerError) {
-            this.client.logging.error(`TS handle packet error. PacketType: ${PacketTypes[packet.packetType]} (${packet.packetType}): ${ErrorHelper.toMessage(e)}. Data: ${packet.data.toString("hex")}`);
-          }
+          this.client.logging.error(`Backend admission handler failed: ${ErrorHelper.toMessage(e)}`);
+          this.client.disconnect('Join service unavailable.');
+          return;
         }
       }
     } catch (e) {
@@ -157,6 +169,29 @@ class TerrariaServer {
         this.client.logging.error(`TS Handle Data Error: ${ErrorHelper.toMessage(e)}`);
       }
     }
+  }
+
+  private forwardPacket(packet: RawPacket): boolean {
+    try {
+      const buf = this.getPacketHandler().handlePacket(this, packet, PacketSource.TerrariaServer);
+      if (buf !== null) {
+        if (!this.client.socket.destroyed && this.client.socket.writable) {
+          this.client.sendDirect(buf);
+        } else {
+          this.setDisconnectReason(makeDisconnectReason(
+            DisconnectReasonCodes.ClientDisconnectedFromDimensions,
+            "client socket was already closed"
+          ));
+          this.socket.destroy();
+          return false;
+        }
+      }
+    } catch (e) {
+      if (this.client.options.log.tServerError) {
+        this.client.logging.error(`TS handle packet error. PacketType: ${PacketTypes[packet.packetType]} (${packet.packetType}): ${ErrorHelper.toMessage(e)}. Data: ${packet.data.toString("hex")}`);
+      }
+    }
+    return true;
   }
 
   /* Sends any queued packets from the connection phase to the client */

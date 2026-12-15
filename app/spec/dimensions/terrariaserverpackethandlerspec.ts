@@ -7,6 +7,30 @@ import TerrariaServer from '../../dimensions/terrariaserver.js';
 import TerrariaServerPacketHandler, { PacketSource } from '../../dimensions/terrariaserverpackethandler.js';
 
 describe("TerrariaServerPacketHandler", () => {
+    it("resumes a fragmented slot in order after asynchronous session packet handlers", async () => {
+        const slot = Buffer.from([5, 0, PacketTypes.ContinueConnecting, 3, 0]);
+        const control = Buffer.from([3, 0, PacketTypes.DimensionsUpdate]);
+        const toPlayer = jasmine.createSpy("sendDirect");
+        const handleServerPacket = jasmine.createSpy("handleServerPacket")
+            .and.returnValues(Promise.resolve(true), Promise.resolve(true), Promise.resolve(false));
+        const client = {
+            admission: { handleServerPacket },
+            globalHandlers: { extensions: {}, terrariaServerPacketHandler: new TerrariaServerPacketHandler() },
+            socket: { writable: true }, player: {}, sendDirect: toPlayer,
+        } as unknown as Client;
+        const server = new TerrariaServer(new Net.Socket(), client);
+        server.isVanilla = true;
+        server.handleData(Buffer.concat([control, control, slot.subarray(0, 2)]));
+        expect(handleServerPacket).toHaveBeenCalledTimes(1);
+        expect(toPlayer).not.toHaveBeenCalled();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        server.handleData(slot.subarray(2));
+        await Promise.resolve();
+        expect(handleServerPacket).toHaveBeenCalledTimes(3);
+        expect(toPlayer).toHaveBeenCalledOnceWith(slot);
+        server.socket.destroy();
+    });
+
     it("forwards tiles before a synthetic switch spawn when both backend packets share a read", () => {
         const sentToClient: Buffer[] = [];
         const handler = new TerrariaServerPacketHandler();

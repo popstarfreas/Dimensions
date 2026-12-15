@@ -34,10 +34,9 @@ export function textToBuffer(str: string): Buffer {
 
 export function getProperIP(ip: string | undefined): string | undefined {
   if (typeof ip === "undefined") return undefined;
-  let IPFromRequest: string = ip;
-  let indexOfColon: number = IPFromRequest.lastIndexOf(':');
-  let IP: string = IPFromRequest.substring(indexOfColon + 1, IPFromRequest.length);
-  return IP;
+  // Node reports IPv4 peers on a dual-stack listener as ::ffff:a.b.c.d.
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  return mapped ? mapped[1] : ip;
 }
 
 export function getPacketTypeFromBuffer(buf: Buffer): number {

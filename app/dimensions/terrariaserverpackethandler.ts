@@ -372,7 +372,8 @@ class TerrariaServerPacketHandler {
       }
     }
 
-
+    // Fully connected handlers may immediately transfer an admitted player.
+    server.client.ingame = true;
     if (server.client.state === ClientState.FinishinedSendingInventory) {
       server.client.state = ClientState.FullyConnected;
       server.client.sendWaitingPackets();
@@ -401,7 +402,6 @@ class TerrariaServerPacketHandler {
       }
     }
 
-    this.currentServer.client.ingame = true;
     return false;
   }
 
@@ -551,6 +551,13 @@ class TerrariaServerPacketHandler {
   }
 
   private handlePlayerInfo(playerInfo: PlayerInfoPacket.t, rawPacket: RawPacket): boolean {
+    const identity = this.currentServer.client.admission?.lockedIdentity;
+    if (identity && playerInfo.playerId === this.currentServer.client.player.id && playerInfo.name !== identity.name) {
+      const restored = PlayerInfoPacket.toBuffer({ ...playerInfo, name: identity.name });
+      if (restored.TAG !== "Ok") return true;
+      rawPacket.data = restored._0;
+      return false;
+    }
     const nameMismatchesRequireRewrite = this.currentServer.client.options.nameChanges?.mode === "rewrite";
     const isAboutCurrentClient = playerInfo.playerId === this.currentServer.client.player.id;
     const isMismatchedName = this.currentServer.client.player.name !== playerInfo.name;

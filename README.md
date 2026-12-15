@@ -97,6 +97,15 @@ To build an extension:
 
 A list of extensions for dimensions is available at the wiki here: https://github.com/popstarfreas/Dimensions/wiki/Extensions
 
+#### Admission extensions
+
+Set `options.admissionExtension` to the installed extension's `name` to run its `admitClient(context)` hook before opening a backend connection. Dimensions collects the entry route, character name and optional UUID and applies the configured blacklist policy first. A missing provider, thrown error or returned denial string prevents admission. Leave the option unset for ordinary proxy operation.
+
+With admission enabled, the character upload and blacklist lookup each have a separate 10-second deadline. Lookup timeouts follow the configured blacklist error policy. The extension then has up to 130 seconds to decide. Dimensions closes the connection on timeout and ignores any late decision. Extensions should stop pending work when the client socket closes.
+
+Return an `AdmissionSession` to accept the player. Its optional fields can lock the connection identity, allow same-key session replacement, restrict transfers to completed joins and intercept backend packets. The session stays attached to the client across transfers and extension reloads. A promised packet decision pauses that backend socket until the decision settles. See the public types in [the extension API](app/dimensions/extension/index.ts).
+
+
 ## Additional Features
 
 Dimensions has several optional features you may want to use. See `configuration/config.yaml.example` for the full option shapes and `configuration/config.yaml.quickstart` for a smaller starting point.

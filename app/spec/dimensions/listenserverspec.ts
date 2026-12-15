@@ -470,6 +470,148 @@ describe("ListenServer", () => {
         expect(socket.destroy).toHaveBeenCalled();
     });
 
+    it("denies a join when the configured admission extension is unavailable", async () => {
+        (listenServer as any).options.admissionExtension = "admission-test";
+        const setupNewClient = spyOn(listenServer as any, "setupNewClient");
+        const socket = makeEventSocket();
+        await (listenServer as any).handleSocket(socket);
+        expect(setupNewClient).not.toHaveBeenCalled();
+        expect(socket.end).toHaveBeenCalled();
+        expect(connectionsTracker.size).toBe(0);
+        socket.destroy();
+    });
+
+    it("keeps a provider failure from admitting a client under blacklist AllowJoining", async () => {
+        enableBlacklist();
+        const listener = listenServer as any;
+        listener.options.blacklist.errorPolicy = "AllowJoining";
+        listener.options.admissionExtension = "admission-test";
+        const admitClient = jasmine.createSpy("admitClient").and.rejectWith(new Error("unavailable"));
+        listener.globalHandlers.extensions["admission-test"] = { admitClient };
+        const socket = makeEventSocket();
+        const setupNewClient = spyOn(listener, "setupNewClient");
+        await listener.handleSocket(socket);
+        const checker = listener.checkingClients[0];
+        checker.dispose();
+        checker.errorCheckingBlacklistCb(Buffer.alloc(0), [], new Error("lookup failed"));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(admitClient).toHaveBeenCalled();
+        expect(socket.end).toHaveBeenCalled();
+        expect(setupNewClient).not.toHaveBeenCalled();
+        socket.destroy();
+        expect(connectionsTracker.size).toBe(0);
+    });
+
+    for (const policy of ["AllowJoining", "DenyJoining"]) {
+        it(`applies ${policy} when the blacklist lookup times out before admission`, async () => {
+            jasmine.clock().install();
+            try {
+                let finishLookup!: (blocked: boolean) => void;
+                enableBlacklist(jasmine.createSpy().and.returnValue(new Promise<boolean>(r => { finishLookup = r; })));
+                const listener = listenServer as any;
+                listener.options.blacklist.errorPolicy = policy;
+                listener.options.admissionExtension = "test";
+                const admitClient = jasmine.createSpy("admitClient").and.resolveTo({});
+                listener.globalHandlers.extensions.test = { admitClient };
+                const disconnect = jasmine.createSpy("disconnect");
+                const setup = spyOn(listener, "setupNewClient").and.returnValue({ disconnect } as never);
+                const socket = makeEventSocket();
+                await listener.handleSocket(socket);
+                const checker = listener.checkingClients[0];
+                checker.name = "Alice";
+                checker.packetsReceived = [{ packetType: 1, data: Buffer.alloc(3) }];
+                checker.beginCheck();
+                jasmine.clock().tick(10_000);
+                await new Promise<void>(resolve => setImmediate(resolve));
+                // A late response must not repeat or reverse the policy decision.
+                finishLookup(false);
+                await new Promise<void>(resolve => setImmediate(resolve));
+                const allow = policy === "AllowJoining";
+                expect(admitClient).toHaveBeenCalledTimes(allow ? 1 : 0);
+                expect(setup).toHaveBeenCalledTimes(allow ? 1 : 0);
+                expect(socket.end).toHaveBeenCalledTimes(allow ? 0 : 1);
+                expect(listenServer.checkingClients.length).toBe(0);
+                jasmine.clock().tick(130_000);
+                expect(disconnect).not.toHaveBeenCalled();
+                socket.destroy();
+            } finally {
+                jasmine.clock().uninstall();
+            }
+        });
+    }
+
+    it("releases a stalled admission and ignores a late approval", async () => {
+        jasmine.clock().install();
+        try {
+            const listener = listenServer as any;
+            listener.options.admissionExtension = "test";
+            let approve!: () => void;
+            listener.globalHandlers.extensions.test = {
+                admitClient: () => new Promise(resolve => { approve = () => resolve({}); })
+            };
+            const setup = spyOn(listener, "setupNewClient");
+            const socket = makeEventSocket();
+            await listener.handleSocket(socket);
+            const checker = listener.checkingClients[0];
+            checker.dispose();
+            const result = checker.clientAcceptedCb(Buffer.alloc(0), [{ packetType: 1, data: Buffer.alloc(3) }]);
+            jasmine.clock().tick(120_000);
+            expect(socket.end).not.toHaveBeenCalled();
+            jasmine.clock().tick(10_000);
+            await result;
+            expect(socket.end).toHaveBeenCalledTimes(1);
+            expect(listenServer.checkingClients.length).toBe(0);
+            expect(connectionsTracker.size).toBe(0);
+            approve();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(setup).not.toHaveBeenCalled();
+            socket.destroy();
+        } finally {
+            jasmine.clock().uninstall();
+        }
+    });
+
+    it("stops waiting for a stalled admission if the player disconnects", async () => {
+        const listener = listenServer as any;
+        listener.options.admissionExtension = "test";
+        listener.globalHandlers.extensions.test = { admitClient: () => new Promise(() => {}) };
+        const setup = spyOn(listener, "setupNewClient");
+        const socket = makeEventSocket();
+        await listener.handleSocket(socket);
+        const checker = listener.checkingClients[0];
+        checker.dispose();
+        const result = checker.clientAcceptedCb(Buffer.alloc(0), []);
+        socket.destroy();
+        await result;
+        expect(listenServer.checkingClients.length).toBe(0);
+        expect(connectionsTracker.size).toBe(0);
+        expect(setup).not.toHaveBeenCalled();
+        expect(socket.end).not.toHaveBeenCalled();
+    });
+
+    it("waits for extension admission and gives only the greeting to the backend", async () => {
+        (listenServer as any).options.admissionExtension = "admission-test";
+        const session = { lockedIdentity: { name: "Alice", uuid: "" } };
+        let resolve!: (value: typeof session) => void;
+        const admitClient = jasmine.createSpy("admitClient").and.returnValue(new Promise(r => { resolve = r; }));
+        (listenServer as any).globalHandlers.extensions["admission-test"] = { admitClient };
+        const setupNewClient = spyOn(listenServer as any, "setupNewClient").and.returnValue({} as never);
+        const socket = makeEventSocket();
+        await (listenServer as any).handleSocket(socket);
+        const checker = (listenServer as any).checkingClients[0];
+        checker.dispose();
+        spyOn(checker, "character").and.returnValue(session.lockedIdentity);
+        const greeting = { packetType: 1, data: Buffer.alloc(3) };
+        const acceptance = checker.clientAcceptedCb(Buffer.from([1]), [greeting, { packetType: 4 }]);
+        expect(admitClient).toHaveBeenCalledOnceWith(jasmine.objectContaining({ name: "Alice", entryRoute: "servera", socket }));
+        expect(setupNewClient).not.toHaveBeenCalled();
+        resolve(session);
+        await acceptance;
+        expect(setupNewClient).toHaveBeenCalledOnceWith(jasmine.objectContaining({ admission: session }), undefined, [greeting]);
+        expect((listenServer as any).checkingClients.length).toBe(0);
+        socket.destroy();
+    });
+
     it("should keep connection tracking when blacklist pre-auth is accepted into a full client", async () => {
         const ip = "127.0.0.1";
         enableBlacklist();

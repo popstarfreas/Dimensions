@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import TerrariaServer from '../../dimensions/terrariaserver.js';
 import Client from '../../dimensions/client.js';
 import ClientArgs from '../../dimensions/clientargs.js';
+import ClientState from '../../dimensions/clientstate.js';
 import * as Net from 'net';
 import RoutingServer from '../../dimensions/routingserver.js';
 import ClientPacketHandler from '../../dimensions/clientpackethandler.js';
@@ -33,6 +34,7 @@ describe("client", () => {
     let globalHandlers: GlobalHandlers;
     let servers: Dictionary<RoutingServer>;
     let globalTracking: GlobalTracking;
+    let clientArgs: ClientArgs;
     let client: Client;
     // @ts-ignore
     let server: TerrariaServer;
@@ -241,7 +243,7 @@ describe("client", () => {
             }
         };
 
-        let clientArgs: ClientArgs = {
+        clientArgs = {
             globalHandlers: globalHandlers,
             globalTracking: globalTracking,
             id,
@@ -358,6 +360,80 @@ describe("client", () => {
         client.changeServer(serverB);
 
         expect(client.server.name).toBe(serverB.name);
+    });
+
+    it("only replaces a name owner with the same admission key and preserves the new reservation", () => {
+        const admitted = (replacementKey: string) => new Client({
+            ...clientArgs, admission: { lockedIdentity: { name: "Alice", uuid: "" }, replacementKey },
+        });
+        const first = admitted("account/1");
+        const firstDisconnect = spyOn(first, "disconnect");
+        first.setName("Alice");
+        const other = admitted("account/2");
+        const otherDisconnect = spyOn(other, "disconnect");
+        other.setName("Alice");
+        expect(otherDisconnect).toHaveBeenCalled();
+        expect(firstDisconnect).not.toHaveBeenCalled();
+        const replacement = admitted("account/1");
+        replacement.setName("Alice");
+        expect(firstDisconnect).toHaveBeenCalled();
+        first.handleClose();
+        expect(globalTracking.names["Alice"]).toBeTrue();
+        replacement.handleClose();
+        expect(globalTracking.names["Alice"]).toBeUndefined();
+    });
+
+    it("allows a protected transfer from the first fully connected callback, but not before it", () => {
+        client = new Client({ ...clientArgs, admission: { requireCompletedJoinForTransfer: true } });
+        globalHandlers.extensions.transfer = {
+            name: "transfer", version: "1", author: "test", reloadable: false,
+            clientFullyConnectedHandler: player => player.changeServer(serverB)
+        };
+        client.state = ClientState.FinishinedSendingInventory;
+        client.changeServer(serverB);
+        expect(client.server.afterClosed).toBeNull();
+
+        client.server.handleData(Buffer.from([3, 0, PacketTypes.CompleteConnectionAndSpawn]));
+        expect(client.server.afterClosed).toEqual(jasmine.any(Function));
+        expect(client.server.socket.destroyed).toBeTrue();
+    });
+
+    it("preserves an admitted identity when transferring after the previous backend disconnects", (done: DoneFn) => {
+        const address = tcpServer.address();
+        if (!address || typeof address === "string") throw new Error("Missing test listener");
+        const admission = { lockedIdentity: { name: "Alice", uuid: "" }, requireCompletedJoinForTransfer: true };
+        client = new Client({ ...clientArgs, admission });
+        client.setName("Alice");
+        client.ingame = true;
+        client.state = ClientState.Disconnected;
+        client.version = "Terraria326";
+        client.server.socket.destroy();
+        serverB.serverIP = "127.0.0.1";
+        serverB.serverPort = address.port;
+
+        let pending = Buffer.alloc(0);
+        clientSocketDataHandlers.push(data => {
+            const frames = getPacketsFromBuffer(Buffer.concat([pending, Buffer.from(data, "hex")]));
+            if (frames.type !== "ValidPackets") throw new Error("Invalid backend traffic");
+            pending = Buffer.from(frames.bufferPacket);
+            for (const { packetType, data: frame } of frames.packets) {
+                if (packetType === PacketTypes.ConnectRequest) {
+                    const hello = ConnectRequestPacket.parse(frame);
+                    expect(hello.TAG === "Ok" && hello._0.version).toBe("Terraria326");
+                    clientSocket.write(Buffer.from([5, 0, PacketTypes.ContinueConnecting, 3, 0]));
+                }
+                if (packetType === PacketTypes.DimensionsUpdate && frame.readUInt16LE(3) === 0) {
+                    expect(client.player.allowedNameChange).toBeFalse();
+                    const disconnect = spyOn(client, "disconnect");
+                    client.setName("Bob");
+                    expect(disconnect).toHaveBeenCalledWith("Your connection identity cannot change.");
+                    expect(client.getName()).toBe("Alice");
+                    client.server.socket.destroy();
+                    done();
+                }
+            }
+        });
+        client.changeServer(serverB);
     });
 
     it("forwards handshakes and retains the first advertised client version", () => {

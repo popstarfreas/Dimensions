@@ -1,4 +1,5 @@
 import * as Net from 'net';
+import type { AdmissionSession } from './extension/index.js';
 import RoutingServer from './routingserver.js';
 import ServerDetails from './serverdetails.js';
 import GlobalHandlers from './globalhandlers.js';
@@ -7,6 +8,7 @@ import GlobalTracking from './globaltracking.js';
 import * as winston from 'winston';
 
 export interface ClientArgs {
+    admission?: AdmissionSession,
     id: string,
     socket: Net.Socket,
     server: RoutingServer,

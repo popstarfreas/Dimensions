@@ -168,6 +168,7 @@ export interface UnvalidatedConfigOptions {
   connectionRateLimit: UnvalidatedConnectionRateLimit;
   redis: RedisConfig;
   tcpRtt?: UnvalidatedTcpRttOptions;
+  admissionExtension?: string;
   nameChanges?: NameChanges;
   language?: string;
   languageOverrides?: Language.LanguagePhrasesOverrides;
@@ -188,6 +189,7 @@ export interface ConfigOptions {
   connectionRateLimit: ConnectionRateLimit;
   redis: RedisConfig;
   tcpRtt: TcpRttOptions;
+  admissionExtension?: string;
   nameChanges?: NameChanges;
   language: Language.LanguageDefinition,
   debuffOnSwitch: DebuffOnSwitch;
@@ -261,6 +263,7 @@ function validateConfig(unvalidatedConfig: UnvalidatedConfig): Config {
     servers: unvalidatedConfig.servers,
     options: {
       ...unvalidatedConfig.options,
+      admissionExtension: unvalidatedConfig.options.admissionExtension,
       blacklist,
       connectionRateLimit,
       tcpRtt,
@@ -272,6 +275,9 @@ function validateConfig(unvalidatedConfig: UnvalidatedConfig): Config {
   };
 
   try {
+    if (unvalidatedConfig.options.admissionExtension !== undefined) {
+      assert.ok(typeof unvalidatedConfig.options.admissionExtension === "string" && unvalidatedConfig.options.admissionExtension.trim(), "admissionExtension requires an extension name");
+    }
     if (typeof unvalidatedConfig.options.nameChanges !== "undefined") {
       assert.ok(unvalidatedConfig.options.nameChanges.mode === "legacy" || unvalidatedConfig.options.nameChanges.mode === "rewrite", "nameChanges.mode must be either 'legacy' or 'rewrite'");
       assert.ok(Array.isArray(unvalidatedConfig.options.nameChanges.exclusions), "nameChanges.exclusions must be an array");

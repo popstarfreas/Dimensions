@@ -65,9 +65,10 @@ describe("BlacklistCheckClient", () => {
         } as unknown as Blacklist & { checkInformation: jasmine.Spy; resolve: (isBlacklisted: boolean) => void };
     }
 
-    function makeClient(socket = makeSocket(), blacklist = makeBlacklist()) {
+    function makeClient(socket = makeSocket(), blacklist = makeBlacklist(), collectFullIdentity = false) {
         const client = new BlacklistCheckClient({
             blacklist,
+            collectFullIdentity,
             clientArgs: makeClientArgs(socket)
         });
         const accepted: { bufferPacket: Buffer; packetsReceived: RawPacket[] }[] = [];
@@ -235,6 +236,40 @@ describe("BlacklistCheckClient", () => {
         expect(socket.setTimeout).toHaveBeenCalledOnceWith(socketTimeout);
     });
 
+    it("still times out an incomplete character upload before admission", () => {
+        jasmine.clock().install();
+        try {
+            const { client, callbacks, blacklist } = makeClient(makeSocket(), makeBlacklist(), true);
+            client.handleData(connectRequestPacket());
+            jasmine.clock().tick(10_000);
+            expect(callbacks.timeoutCb).toHaveBeenCalledTimes(1);
+            expect(blacklist.checkInformation).not.toHaveBeenCalled();
+        } finally {
+            jasmine.clock().uninstall();
+        }
+    });
+
+    it("gives the blacklist lookup its own deadline after a slow character upload", async () => {
+        jasmine.clock().install();
+        try {
+            const blacklist = makePendingBlacklist();
+            const { client, callbacks, accepted } = makeClient(makeSocket(), blacklist, true);
+            client.handleData(connectRequestPacket());
+            jasmine.clock().tick(9_000);
+            client.handleData(Buffer.concat([playerInfoPacket(), clientUuidPacket(), worldDataRequestPacket()]));
+            jasmine.clock().tick(9_999);
+            expect(callbacks.timeoutCb).not.toHaveBeenCalled();
+            expect(callbacks.errorCheckingBlacklistCb).not.toHaveBeenCalled();
+            blacklist.resolve(false);
+            await Promise.resolve();
+            jasmine.clock().tick(1);
+            expect(accepted.length).toBe(1);
+            expect(callbacks.errorCheckingBlacklistCb).not.toHaveBeenCalled();
+        } finally {
+            jasmine.clock().uninstall();
+        }
+    });
+
     it("treats blacklist pre-auth socket timeouts as terminal", () => {
         const { client, socket, blacklist, callbacks } = makeClient();
 
@@ -291,6 +326,19 @@ describe("BlacklistCheckClient", () => {
             "PlayerInfo",
             "ClientUuid"
         ]);
+    });
+
+    it("waits for the world request and checks the blacklist for both UUID orders or an absent UUID during extension admission", async () => {
+        for (const upload of [[playerInfoPacket()], [clientUuidPacket(), playerInfoPacket()], [playerInfoPacket(), clientUuidPacket()]]) {
+            const {client, blacklist, accepted} = makeClient(makeSocket(), makeBlacklist(), true);
+            client.handleData(Buffer.concat([connectRequestPacket(), ...upload]));
+            expect(accepted.length).toBe(0);
+            expect(blacklist.checkInformation).not.toHaveBeenCalled();
+            client.handleData(worldDataRequestPacket());
+            await Promise.resolve();
+            expect(blacklist.checkInformation).toHaveBeenCalledOnceWith("Smekku", "127.0.0.1", upload.length === 1 ? "" : uuid);
+            expect(accepted.length).toBe(1);
+        }
     });
 
     it("queues expected join startup packets received while the post-UUID blacklist check is pending", async () => {
