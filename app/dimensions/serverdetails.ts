@@ -1,7 +1,7 @@
 interface ServerDetails {
     clientCount: number;
     disabled: boolean;
-    disabledTimeout: NodeJS.Timer | null;
+    disabledTimeout: NodeJS.Timeout | null;
     failedConnAttempts: number;
 }
 

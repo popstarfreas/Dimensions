@@ -133,6 +133,9 @@ options:
   # Whether to automatically reload servers when config is changed
   hotReload: false
 
+  # Stop accepting new connections on SIGTERM and exit once existing players leave.
+  drainOnSigterm: false
+
   # Prevents a server from changing client's name in dimensions
   # modes:
   #  * "legacy" - Behaviour of v5.9.1 and lower

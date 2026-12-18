@@ -40,6 +40,9 @@ class Dimensions {
   private connectionsTracker: Map<string, number> = new Map();
   private connectRateTracker: Map<string, ConnectionRateLimitEntry> = new Map();
   private extensionStorage: Map<string, any> = new Map();
+  private closed = false;
+  private draining?: Promise<void>;
+  private configWatcher?: fs.FSWatcher;
   private hotReloadTimeout: NodeJS.Timeout | null = null;
   private tcpRttMonitor: TcpRttMonitor;
 
@@ -98,7 +101,7 @@ class Dimensions {
       configPath = configurationDirectory;
     }
     try {
-      fs.watch(configPath, () => {
+      this.configWatcher = fs.watch(configPath, () => {
         if (this.hotReloadTimeout) {
           clearTimeout(this.hotReloadTimeout);
         }
@@ -181,6 +184,7 @@ class Dimensions {
 
   /* Handles commands received by the subscribed Redis channel */
   private handleCommand(cmd: string): void {
+    if (this.draining || this.closed) return;
     switch (cmd) {
       case "players":
         this.printServerCounts();
@@ -303,6 +307,7 @@ class Dimensions {
    * of each individual dimension to the appropriate listenserver, and will destroy any listenservers
    * that no longer should exist, and starts up new ones on the specified ports from the config */
   private reloadServers(): void {
+    if (this.draining || this.closed) return;
     try {
       let ConfigSettings = reloadConfig()
       if (ConfigSettings.options.restApi.enabled) {
@@ -386,7 +391,36 @@ class Dimensions {
     this.logging.info("Reloaded Config.");
   }
 
+  private stopHotReload(): void {
+    this.configWatcher?.close();
+    this.configWatcher = undefined;
+    if (this.hotReloadTimeout) clearTimeout(this.hotReloadTimeout);
+  }
+
+  /** Stop accepting players, keeping handlers and routes alive for existing sockets. */
+  public drain(): Promise<void> {
+    if (this.draining) return this.draining;
+    if (this.closed) return Promise.resolve();
+
+    this.stopHotReload();
+    const listeners = Object.values(this.listenServers);
+    const clients = listeners.reduce((count, server) => count + server.clients.length + server.checkingClients.length, 0);
+    this.logging.info(`Draining ${listeners.length} listener(s) with ${clients} active or pending client(s).`);
+    this.draining = Promise.all(listeners.map(server => server.drain())).then(() => {
+      this.logging.info("All game connections drained.");
+      this.close();
+    });
+    return this.draining;
+  }
+
   public close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopHotReload();
+    for (const details of Object.values(this.serversDetails)) {
+      if (details.disabledTimeout) clearTimeout(details.disabledTimeout);
+    }
+
     if (typeof this.redisClient !== "undefined") {
       this.redisClient.quit();
     }

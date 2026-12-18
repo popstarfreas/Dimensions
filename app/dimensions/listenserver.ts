@@ -51,6 +51,8 @@ export class ListenServer {
   private connectionsTracker: Map<string, number>;
   private connectRateTracker: Map<string, ConnectionRateLimitEntry>;
   private tcpRttMonitor?: TcpRttMonitor;
+  private openClientSockets = 0;
+  private onClientsClosed?: () => void;
   private limiterInterval: NodeJS.Timeout | null = null;
 
   ServerHandleError: (error: Error) => void;
@@ -177,6 +179,17 @@ export class ListenServer {
     }
   }
 
+  /** net.Server also waits for connections still in admission or switching routes. */
+  public drain(): Promise<void> {
+    return new Promise(resolve => {
+      this.server.close(() => {
+        // Node can emit the server close before the final socket's disconnect hooks.
+        if (this.openClientSockets === 0) resolve();
+        else this.onClientsClosed = resolve;
+      });
+    });
+  }
+
   /**
    * Destroys all client sockets connected, removing any listeners and resets counts for any servers
    */
@@ -192,7 +205,7 @@ export class ListenServer {
     this.clients = [];
     for (const pending of this.checkingClients) pending.close();
     this.server.removeListener('error', this.ServerHandleError);
-    this.server.close();
+    if (this.server.listening) this.server.close();
 
     // Reset counts
     let details: ServerDetails;
@@ -870,7 +883,9 @@ export class ListenServer {
    * @param client The client object associated with the socket
    */
   private hookSocketClose(socket: Net.Socket, client: Client): void {
+    this.openClientSockets++;
     socket.once('close', () => {
+      if (--this.openClientSockets === 0) this.onClientsClosed?.();
       if (this.extensionSocketClosePreHandlers(socket, client)) {
         return;
       }

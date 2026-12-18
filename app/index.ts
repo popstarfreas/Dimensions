@@ -48,8 +48,12 @@ process.on('uncaughtException', function (e: any) {
 });
 
 const dimensions = await Dimensions.create(logging);
-process.once('SIGTERM', () => {
-   dimensions.close();
+process.on('SIGTERM', () => {
+   if (ConfigSettings.options.drainOnSigterm) {
+      void dimensions.drain();
+   } else {
+      dimensions.close();
+   }
 })
 process.once('SIGINT', () => {
    dimensions.close();

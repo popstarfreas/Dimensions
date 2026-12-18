@@ -1,4 +1,4 @@
-import { EventEmitter } from 'events';
+import { EventEmitter, once } from 'events';
 import * as Net from 'net';
 import * as winston from 'winston';
 import ListenServer from '../../dimensions/listenserver.js';
@@ -9,7 +9,7 @@ import ClientPacketHandler from '../../dimensions/clientpackethandler.js';
 import TerrariaServerPacketHandler from '../../dimensions/terrariaserverpackethandler.js';
 import { ConfigOptions } from '../../dimensions/configloader.js';
 import * as Language from '../../dimensions/language.js';
-import { Parser } from 'terraria-packet';
+import { ConnectRequestPacket, Parser } from 'terraria-packet';
 import { DisconnectReasonCodes, makeDisconnectReason } from '../../dimensions/disconnectreason.js';
 import { RawSocketWriteReason } from '../../dimensions/extension/index.js';
 import PacketTypes from '../../dimensions/packettypes.js';
@@ -185,6 +185,80 @@ describe("ListenServer", () => {
 
     afterEach(() => {
         listenServer.shutdown();
+    });
+
+    function loopback(server: Net.Server) {
+        return { host: "127.0.0.1", port: (server.address() as Net.AddressInfo).port };
+    }
+
+    it("drains an empty listener immediately", async () => {
+        await listenServer.drain();
+        expect((listenServer as any).server.listening).toBeFalse();
+    });
+
+    it("waits for sockets still in admission, even with no logged-in players", async () => {
+        const server: Net.Server = (listenServer as any).server;
+        (listenServer as any).options.admissionExtension = "test";
+        (listenServer as any).globalHandlers.extensions.test = { admitClient: async () => ({}) };
+        const accepted = once(server, "connection");
+        const player = Net.connect(loopback(server));
+        try {
+            await accepted;
+            expect(listenServer.clients.length).toBe(0);
+            expect(listenServer.checkingClients.length).toBe(1);
+            const done = listenServer.drain();
+            expect(server.listening).toBeFalse();
+            await expectAsync(done).toBePending();
+            player.end();
+            await done;
+        } finally {
+            player.destroy();
+        }
+    });
+
+    it("rejects new TCP connections while an existing player switches servers and runs disconnect hooks", async () => {
+        const server: Net.Server = (listenServer as any).server;
+        const address = loopback(server);
+        const backend = Net.createServer();
+        backend.listen(0, address.host);
+        await once(backend, "listening");
+        const route = listenServer.servers.servera;
+        route.serverPort = loopback(backend).port;
+        const onDisconnect = jasmine.createSpy("clientDisconnectEvent");
+        (listenServer as any).globalHandlers.extensions.test = { clientDisconnectEvent: onDisconnect };
+        const player = Net.connect(address);
+        player.resume();
+        const sockets: Net.Socket[] = [player];
+        try {
+            const [first] = await once(backend, "connection");
+            sockets.push(first);
+            const hello = ConnectRequestPacket.toBuffer({ version: "Terraria326" });
+            if (hello.TAG !== "Ok") throw new Error("Could not encode greeting");
+            const received = once(first, "data");
+            player.write(hello._0);
+            await received;
+            const client = listenServer.clients[0];
+            const done = listenServer.drain();
+            const attempt = Net.connect(address);
+            sockets.push(attempt);
+            await expectAsync(once(attempt, "connect")).toBeRejectedWith(jasmine.objectContaining({ code: "ECONNREFUSED" }));
+
+            const transfer = once(backend, "connection");
+            client.changeServer({ ...route, name: "serverb" });
+            const [second] = await transfer;
+            sockets.push(second);
+            const [data] = await once(second, "data");
+            expect(data).toEqual(hello._0);
+            expect(onDisconnect).not.toHaveBeenCalled();
+            await expectAsync(done).toBePending();
+            player.end();
+            await done;
+            expect(onDisconnect).toHaveBeenCalledOnceWith(client);
+            expect(listenServer.clients.length).toBe(0);
+        } finally {
+            for (const socket of sockets) socket.destroy();
+            backend.close();
+        }
     });
 
     it("should rollback the connection tracker when rate limit rejects a socket", async () => {

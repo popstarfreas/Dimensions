@@ -138,6 +138,11 @@ For servers that require it, you can use this to check for things such as VPN/Pr
 ### Hot Reloading
 Redis-based reload commands are described in the installation section above. In addition, `hotReload` can watch the configuration file or configuration directory and automatically reload server routing changes when the config changes.
 
+### Graceful shutdown
+Set `options.drainOnSigterm: true` to stop accepting new game connections on SIGTERM. Players already connected can finish joining and switch dimensions until they disconnect. Dimensions suspends route reloads, waits for every game listener to drain, then unloads extensions and closes its supporting services. Repeated SIGTERM signals keep waiting. An empty proxy shuts down immediately.
+
+The default is `false`. SIGINT and the library's `close()` still disconnect players immediately. Embedders can await `drain()`. Set the termination grace period in your process manager to cover the longest session you want to preserve. A forced kill ends remaining connections.
+
 ### Name Change Handling
 `nameChanges` controls how Dimensions handles backend servers that try to change a client's name. The default `legacy` mode preserves old behavior, while `rewrite` keeps the Dimensions-side name stable and rewrites mismatched player info packets unless the current dimension is listed in `exclusions`.
 

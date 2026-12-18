@@ -175,6 +175,7 @@ export interface UnvalidatedConfigOptions {
   debuffOnSwitch?: UnvalidatedDebuffOnSwitch;
   disconnectOnKick?: DisconnectOnKick;
   hotReload?: boolean;
+  drainOnSigterm?: boolean;
 }
 
 export interface ConfigOptions {
@@ -195,6 +196,7 @@ export interface ConfigOptions {
   debuffOnSwitch: DebuffOnSwitch;
   disconnectOnKick: DisconnectOnKick;
   hotReload: boolean;
+  drainOnSigterm?: boolean;
 }
 
 export interface UnvalidatedConfig {
@@ -271,10 +273,12 @@ function validateConfig(unvalidatedConfig: UnvalidatedConfig): Config {
       disconnectOnKick,
       language: Language.english,
       hotReload: unvalidatedConfig.options.hotReload ?? false,
+      drainOnSigterm: unvalidatedConfig.options.drainOnSigterm ?? false,
     },
   };
 
   try {
+    assert.ok(typeof validatedConfig.options.drainOnSigterm === "boolean", "drainOnSigterm must be a boolean");
     if (unvalidatedConfig.options.admissionExtension !== undefined) {
       assert.ok(typeof unvalidatedConfig.options.admissionExtension === "string" && unvalidatedConfig.options.admissionExtension.trim(), "admissionExtension requires an extension name");
     }
