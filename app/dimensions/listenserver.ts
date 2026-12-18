@@ -44,7 +44,7 @@ export class ListenServer {
   private routingServers: RoutingServer[];
   private serversDetails: { [id: string]: ServerDetails };
   private globalHandlers: GlobalHandlers;
-  private server: Net.Server;
+  private server?: Net.Server;
   private globalTracking: GlobalTracking;
   private logging: winston.Logger;
   private blacklist?: Blacklist;
@@ -87,22 +87,29 @@ export class ListenServer {
     this.ServerHandleError = this.handleError.bind(this);
     this.ServerHandleStart = this.handleStart.bind(this);
 
-    // Listen Server
-    this.server = Net.createServer();
-    this.server.on('connection', (socket) => {
-      this.handleSocket(socket)
-        .catch((e) => {
-          if (this.options.log.clientError) {
-            this.logging.error(`Socket Error: ${ErrorHelper.toMessage(e)}`);
-          }
-        });
-    });
-    this.server.listen(this.port, this.ServerHandleStart);
-    this.server.on('error', this.ServerHandleError);
+    if (!args.socketWorker) {
+      this.server = Net.createServer(socket => this.accept(socket));
+      this.server.on('error', this.ServerHandleError);
+      this.server.listen(this.port, this.ServerHandleStart);
+    }
 
     if (this.options.connectionRateLimit.enabled) {
       this.startConnectionRateLimitTimer();
     }
+  }
+
+  /** A worker receives paused sockets over IPC, without ever binding a game port. */
+  public accept(socket: Net.Socket): void {
+    this.openClientSockets++;
+    socket.once('close', () => {
+      if (--this.openClientSockets === 0) this.onClientsClosed?.();
+    });
+    this.handleSocket(socket).then(() => {
+      if (!this.server && !socket.destroyed) socket.resume();
+    }).catch(e => {
+      if (this.options.log.clientError) this.logging.error(`Socket Error: ${ErrorHelper.toMessage(e)}`);
+      socket.destroy();
+    });
   }
 
   private startConnectionRateLimitTimer() {
@@ -182,11 +189,13 @@ export class ListenServer {
   /** net.Server also waits for connections still in admission or switching routes. */
   public drain(): Promise<void> {
     return new Promise(resolve => {
-      this.server.close(() => {
-        // Node can emit the server close before the final socket's disconnect hooks.
+      // A worker has no net.Server. In both modes wait through the final disconnect hooks.
+      const waitForSockets = () => {
         if (this.openClientSockets === 0) resolve();
         else this.onClientsClosed = resolve;
-      });
+      };
+      if (this.server) this.server.close(waitForSockets);
+      else waitForSockets();
     });
   }
 
@@ -204,8 +213,8 @@ export class ListenServer {
     }
     this.clients = [];
     for (const pending of this.checkingClients) pending.close();
-    this.server.removeListener('error', this.ServerHandleError);
-    if (this.server.listening) this.server.close();
+    this.server?.removeListener('error', this.ServerHandleError);
+    if (this.server?.listening) this.server.close();
 
     // Reset counts
     let details: ServerDetails;
@@ -391,7 +400,7 @@ export class ListenServer {
     const socketIp = socket.remoteAddress;
 
     if (this.options.connectionLimit.enabled && this.enforceConnectionLimit(socket)) {
-      socket.removeAllListeners();
+      socket.removeAllListeners('data');
       return;
     }
 
@@ -401,7 +410,7 @@ export class ListenServer {
       if (this.options.connectionLimit.enabled && typeof socketIp !== "undefined") {
         this.decrementConnectionTracker(socketIp);
       }
-      socket.removeAllListeners();
+      socket.removeAllListeners('data');
       return;
     }
 
@@ -883,9 +892,7 @@ export class ListenServer {
    * @param client The client object associated with the socket
    */
   private hookSocketClose(socket: Net.Socket, client: Client): void {
-    this.openClientSockets++;
     socket.once('close', () => {
-      if (--this.openClientSockets === 0) this.onClientsClosed?.();
       if (this.extensionSocketClosePreHandlers(socket, client)) {
         return;
       }

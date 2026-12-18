@@ -14,6 +14,7 @@ export interface ConnectionRateLimitEntry {
 
 export interface ListenServerArgs {
   info: ConfigListenServer;
+  socketWorker?: boolean;
   serversDetails: { [id: string]: ServerDetails };
   globalHandlers: GlobalHandlers;
   servers: { [id: string]: RoutingServer };

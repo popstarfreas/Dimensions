@@ -143,6 +143,11 @@ Set `options.drainOnSigterm: true` to stop accepting new game connections on SIG
 
 The default is `false`. SIGINT and the library's `close()` still disconnect players immediately. Embedders can await `drain()`. Set the termination grace period in your process manager to cover the longest session you want to preserve. A forced kill ends remaining connections.
 
+### Running behind a persistent Node listener
+A parent process can use `child_process.fork` with `index.js --socket-worker 7777` in the release's `build` directory. The port must match the sole game listener in the config. Disable the optional REST listener. No game port is bound by the child. The supervisor should check the worker's `ready` message (protocol 1, port, admission provider and extension names) before sending any sockets.
+
+Accept TCP sockets with `pauseOnConnect: true` and pass each to the selected child with `child.send('socket', socket)`. The child emits one `accepted` and one `closed` message for each socket. Wait for outstanding handoffs to be acknowledged, then send `drain` to the retiring worker. It finishes active and pending sessions and disconnects IPC. Loss of the parent IPC connection also starts a drain. Ordinary standalone launches keep their current signal and listener behavior.
+
 ### Name Change Handling
 `nameChanges` controls how Dimensions handles backend servers that try to change a client's name. The default `legacy` mode preserves old behavior, while `rewrite` keeps the Dimensions-side name stable and rewrites mismatched player info packets unless the current dimension is listed in `exclusions`.
 

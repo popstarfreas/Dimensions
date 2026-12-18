@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import type { Socket } from 'node:net';
 import * as redis from 'redis';
 import ErrorHelper from './errorhelper.js';
 import RoutingServer from './routingserver.js';
@@ -46,7 +47,7 @@ class Dimensions {
   private hotReloadTimeout: NodeJS.Timeout | null = null;
   private tcpRttMonitor: TcpRttMonitor;
 
-  private constructor(logging: winston.Logger) {
+  private constructor(logging: winston.Logger, private readonly workerPort?: number) {
     this.options = ConfigSettings.options;
     this.logging = logging;
     if (this.options.blacklist.enabled) {
@@ -70,11 +71,16 @@ class Dimensions {
     this.tcpRttMonitor = new TcpRttMonitor(this.globalTracking, this.handlers, this.options.tcpRtt, this.logging);
   }
 
-  public static async create(logging: winston.Logger): Promise<Dimensions> {
-    const instance = new Dimensions(logging);
+  public static async create(logging: winston.Logger, workerPort?: number): Promise<Dimensions> {
+    const instance = new Dimensions(logging, workerPort);
+    instance.checkWorkerConfig(ConfigSettings);
 
     await Extensions.loadExtensions(instance.handlers.extensions, instance.listenServers, instance.options.log, instance.logging, instance.extensionStorage);
 
+    const provider = instance.options.admissionExtension;
+    if (workerPort !== undefined && provider && typeof instance.handlers.extensions[provider]?.admitClient !== 'function') {
+      throw new Error('The configured worker admission extension did not load.');
+    }
     if (typeof instance.options.redis !== "undefined" && instance.options.redis.enabled) {
       instance.setupRedis();
     }
@@ -91,6 +97,28 @@ class Dimensions {
     }
 
     return instance;
+  }
+
+  private checkWorkerConfig(config: typeof ConfigSettings): void {
+    if (this.workerPort === undefined) return;
+    const entries = config.servers.filter(s => 'listenPort' in s);
+    if (config.options.restApi.enabled || entries.length !== 1 ||
+        !('listenPort' in entries[0]) || entries[0].listenPort !== this.workerPort ||
+        !entries[0].routingServers.length || config.options.admissionExtension !== this.options.admissionExtension) {
+      throw new Error('A socket worker needs one matching game listener, unchanged admission, and REST disabled.');
+    }
+  }
+
+  public acceptSocket(socket: Socket): void {
+    if (this.closed || this.draining || this.workerPort === undefined) {
+      socket.destroy();
+      return;
+    }
+    this.listenServers[this.workerPort].accept(socket);
+  }
+
+  public get extensionNames(): string[] {
+    return Object.keys(this.handlers.extensions);
   }
 
   private setupHotReload(): void {
@@ -155,6 +183,7 @@ class Dimensions {
       const listenKey = server.listenPort;
       const args: ListenServerArgs = {
         blacklist: this.blacklist,
+        socketWorker: this.workerPort !== undefined,
         globalHandlers: this.handlers,
         globalTracking: this.globalTracking,
         info: server,
@@ -309,7 +338,8 @@ class Dimensions {
   private reloadServers(): void {
     if (this.draining || this.closed) return;
     try {
-      let ConfigSettings = reloadConfig()
+      const ConfigSettings = reloadConfig();
+      this.checkWorkerConfig(ConfigSettings);
       if (ConfigSettings.options.restApi.enabled) {
         this.restApi?.handleReload(ConfigSettings.options.restApi.port, ConfigSettings.options.tcpRtt.restApiEndpoint);
       }
@@ -363,6 +393,7 @@ class Dimensions {
       for (let i: number = 0; i < runAfterFinished.length; i++) {
         args = {
           blacklist: this.blacklist,
+          socketWorker: this.workerPort !== undefined,
           globalHandlers: this.handlers,
           globalTracking: this.globalTracking,
           info: runAfterFinished[i].server,

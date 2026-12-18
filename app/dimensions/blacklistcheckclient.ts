@@ -66,6 +66,7 @@ class BlacklistCheckClient {
     private socketErrorCb!: (e: Error) => void;
     private timeoutCb!: () => void;
     private disposed: boolean = false;
+    private detach?: () => void;
 
     constructor(private settings: BlacklistCheckClientArgs) {
     }
@@ -81,17 +82,21 @@ class BlacklistCheckClient {
         if (this.settings.collectFullIdentity) {
             this.deadline = setTimeout(() => this.handleTimeout(), CHARACTER_UPLOAD_TIMEOUT_MS);
         }
-        this.settings.clientArgs.socket.on('data', this.handleData.bind(this));
-        this.settings.clientArgs.socket.on('error', this.handleError.bind(this));
-        this.settings.clientArgs.socket.on('timeout', this.handleTimeout.bind(this));
-        this.settings.clientArgs.socket.setTimeout(this.settings.clientArgs.options.socketTimeout);
-        this.settings.clientArgs.socket.on('close', () => {
-            if (this.disposed) {
-                return;
-            }
+        const { socket, options } = this.settings.clientArgs;
+        const data = this.handleData.bind(this);
+        const error = this.handleError.bind(this);
+        const timeout = this.handleTimeout.bind(this);
+        const close = () => {
+            if (this.disposed) return;
             args.disconnectCb();
-            this.dispose()
-        })
+            this.dispose();
+        };
+        // The owner of a transferred TCP socket tracks it across admission.
+        this.detach = () => {
+            socket.off('data', data).off('error', error).off('timeout', timeout).off('close', close);
+        };
+        socket.on('data', data).on('error', error).on('timeout', timeout).on('close', close);
+        socket.setTimeout(options.socketTimeout);
     }
 
     handleData(data: Buffer) {
@@ -345,7 +350,8 @@ class BlacklistCheckClient {
 
     dispose() {
         clearTimeout(this.deadline);
-        this.settings.clientArgs.socket.removeAllListeners();
+        this.detach?.();
+        this.detach = undefined;
         this.disposed = true;
     }
 
