@@ -1,3 +1,3 @@
 ## Features
 
-- Let an extension approve players before Dimensions connects them to a game server and preserve their identity across transfers.
+- Set `options.drainOnSigterm` to `true` to stop accepting new connections on SIGTERM and let existing players finish their sessions, including transfers between dimensions. The default remains immediate shutdown.
