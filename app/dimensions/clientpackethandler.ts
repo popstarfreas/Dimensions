@@ -1,4 +1,5 @@
 import Item from './item.js';
+import PacketTypes from './packettypes.js';
 import Client from './client.js';
 import RawPacket from './packets/rawpacket.js';
 import { Command } from './clientcommandhandler.js';
@@ -60,8 +61,37 @@ class ClientPacketHandler {
     return handled;
   }
 
+  // The client keeps playing the old world while the destination is joining.
+  // Only forward its side of the handshake. Dimensions sends the section
+  // request and spawn itself, in response to WorldInfo and PlayerSpawnSelf.
+  private canSendDuringSwitch(client: Client, type: PacketTypes): boolean {
+    switch (type) {
+      case PacketTypes.SendPassword:
+      case PacketTypes.SocialHandshake:
+      case PacketTypes.HostToken:
+        return true;
+      case PacketTypes.PlayerInfo:
+      case PacketTypes.PlayerInventorySlot:
+      case PacketTypes.ContinueConnecting2:
+      case PacketTypes.PlayerHP:
+      case PacketTypes.PlayerMana:
+      case PacketTypes.UpdatePlayerBuff:
+      case PacketTypes.ClientUUID:
+      case PacketTypes.LoadoutSwitch:
+      case PacketTypes.PlayerPlatformInfo:
+      case PacketTypes.UpdateItemOwner: // Existing SSC handler defers this until after spawn.
+        return client.playerIdAssigned;
+      default:
+        return false;
+    }
+  }
+
   /* Runs the packet through extension handlers and runs any appropriate handlers of this class */
   public handlePacket(client: Client, rawPacket: RawPacket): Buffer | null {
+    if ((client.state === ClientState.ConnectionSwitchEstablished || client.state === ClientState.FinalisingSwitch) &&
+        !this.canSendDuringSwitch(client, rawPacket.packetType)) {
+      return null;
+    }
     // Only Dimensions can originate proxy control packets.
     if (rawPacket.packetType === 67) return null;
     const identity = client.admission?.lockedIdentity;

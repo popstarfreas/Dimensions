@@ -18,7 +18,7 @@ import * as Language from '../../dimensions/language.js';
 import PacketTypes from '../../dimensions/packettypes.js';
 import { PacketSource } from '../../dimensions/terrariaserverpackethandler.js';
 import RawPacket from '../../dimensions/packets/rawpacket.js';
-import { ConnectRequestPacket, DisconnectPacket, Parser, PlayerBuffsSetPacket, PlayerInventorySlotPacket } from 'terraria-packet';
+import { ConnectRequestPacket, DisconnectPacket, ItemOwnerPacket, Parser, PlayerBuffsSetPacket, PlayerInventorySlotPacket } from 'terraria-packet';
 import NetworkText from '@popstarfreas/packetfactory/networktext';
 import { DisconnectReasonCodes } from '../../dimensions/disconnectreason.js';
 import { getPacketsFromBuffer } from '../../dimensions/utils.js';
@@ -354,12 +354,59 @@ describe("client", () => {
         client.sendChatMessage(testMessage);
     });*/
 
+    it("does not forward or replay old-world traffic before the destination spawn", () => {
+        const packets = [
+            Buffer.from([13, 0, PacketTypes.LoadNetModule, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Buffer.from([8, 0, PacketTypes.PlayMusicItem, 0, 0, 0, 0, 0]),
+            Buffer.from([5, 0, PacketTypes.SpecialNPCEffect, 0, 2]),
+            Buffer.from([3, 0, PacketTypes.Ping])
+        ];
+        const handle = (data: Buffer) => client.getPacketHandler().handlePacket(client, { packetType: data[2], data });
+        client.ingame = true;
+        client.state = ClientState.ConnectionSwitchEstablished;
+        const inventory = playerInventorySlotPacket();
+        expect(handle(inventory)).toBeNull();
+        for (const packet of packets) expect(handle(packet)).toBeNull();
+
+        client.playerIdAssigned = true;
+        expect(handle(inventory)).toEqual(inventory);
+        expect(handle(Buffer.from([3, 0, PacketTypes.ContinueConnecting2]))).not.toBeNull();
+        for (const state of [ClientState.ConnectionSwitchEstablished, ClientState.FinalisingSwitch]) {
+            client.state = state;
+            for (const packet of packets) expect(handle(packet)).toBeNull();
+        }
+        expect(client.packetQueue.length).toBe(0);
+        client.state = ClientState.FullyConnected;
+        for (const packet of packets) expect(handle(packet)).toEqual(packet);
+    });
+
+    it("keeps the SSC owner notification behind spawn during a switch", () => {
+        client.state = ClientState.FinalisingSwitch;
+        client.playerIdAssigned = true;
+        const owner = unwrapBuffer(ItemOwnerPacket.toBuffer({
+            itemDropId: 1, owner: 0, timeToKeepReservation: 0, grabDelayPlayer: 0,
+            grabDelayTime: 0, position: { x: 0, y: 0 }
+        }));
+        const sent = spyOn(client.server, "sendDirect");
+        expect(client.getPacketHandler().handlePacket(client, { packetType: owner[2], data: owner })).toBeNull();
+        expect(client.packetQueue.length).toBe(1);
+        expect(sent).not.toHaveBeenCalled();
+        client.state = ClientState.FullyConnected;
+        client.sendWaitingPackets();
+        expect(sent).toHaveBeenCalledOnceWith(owner);
+        expect(client.packetQueue.length).toBe(0);
+    });
+
     it("should correctly switch the client to another server", () => {
+        client.playerIdAssigned = true;
+        client.queuePacketBeforeFullyConnected({ packetType: PacketTypes.UpdatePlayerBuff, data: playerBuffsSetPacket() });
         // Set to true to avoid callback waiting
         (client.server.socket as any).destroyed = true;
         client.changeServer(serverB);
 
         expect(client.server.name).toBe(serverB.name);
+        expect(client.playerIdAssigned).toBeFalse();
+        expect(client.packetQueue.length).toBe(0);
     });
 
     it("only replaces a name owner with the same admission key and preserves the new reservation", () => {
