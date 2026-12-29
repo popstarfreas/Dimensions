@@ -662,6 +662,10 @@ class Client {
         this.player.allowedManaChange = true;
       }
       this.server.reset();
+      // Neither a slot nor pending SSC packets belong to the next backend.
+      this.playerIdAssigned = false;
+      this.packetQueue = [];
+      this.packetQueueBytes = 0;
       this.state = ClientState.FreshConnection;
 
       // Update server information
