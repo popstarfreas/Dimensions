@@ -11,7 +11,9 @@ describe("RestApi", () => {
         globalTracking = {
             names: {
                 Aaren: true,
+                StillJoining: true,
             },
+            onlinePlayers: new Map([["client-1", { name: "Aaren", server: "lobby" }]]),
             tcpRtt: {
                 clients: {
                     "client-1": {
@@ -74,6 +76,16 @@ describe("RestApi", () => {
         expect(body.players[0].clientRtt.rttMicros).toBe(42000);
         expect(body.players[0].serverRtt.rttMicros).toBe(5000);
         expect(body.players[0].overallRtt.rttMicros).toBe(47000);
+    });
+
+    it("returns the same confirmed names and count for status, including a session in transit", async () => {
+        const write = jasmine.createSpy("write");
+        const socket = { write } as unknown as Net.Socket;
+        globalTracking.onlinePlayers.set("client-2", { name: "Switching", server: null });
+        await (restApi as any).handleRequest(socket, "GET /v2/status HTTP/1.1\r\n\r\n");
+        const body = JSON.parse(write.calls.mostRecent().args[0].split("\r\n\r\n")[1]);
+        expect(body.players).toBe("Aaren, Switching");
+        expect(body.playercount).toBe(2);
     });
 
     it("keeps unknown paths compatible with the status response", async () => {

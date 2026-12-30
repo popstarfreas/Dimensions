@@ -77,6 +77,7 @@ class Client {
   private bufferPacket: Buffer;
   private extraJoinInformation: string | undefined;
   private disconnectTimeout: NodeJS.Timeout | null;
+  private transferCountTimeout?: NodeJS.Timeout;
   private dimensionsDisconnectReason: DisconnectReason | null;
   private packetQueueBytes: number;
   private queuedPacketsWhileConnectingBytes: number;
@@ -230,6 +231,7 @@ class Client {
       return;
     }
 
+    this.markOffline();
     this.setDimensionsDisconnectReason(makeDisconnectReason(
       DisconnectReasonCodes.DimensionsDisconnectPacket,
       detailFromDisconnectMessage(reason)
@@ -364,6 +366,8 @@ class Client {
       if (previous && previous !== this) previous.disconnect('A newer session has connected.');
     }
     this.player.name = name;
+    const online = this.globalTracking.onlinePlayers.get(this.ID);
+    if (online) online.name = name;
 
     if (name !== "") {
       this.globalTracking.names[name] = true;
@@ -375,7 +379,38 @@ class Client {
   }
 
   public getTrackedPlayerCount(): number {
-    return Object.keys(this.globalTracking.names).length;
+    return this.globalTracking.onlinePlayers.size;
+  }
+
+  // The backend confirms entry with FinishedConnectingToServer (129). Packet 49
+  // only asks the client to spawn and does not guarantee that it will do so.
+  public confirmWorldJoin(): void {
+    if (!this.connected || this.disconnecting || this.socket.destroyed || this.server.socket.destroyed || !this.getName()) return;
+    this.clearTransferCountTimeout();
+    this.globalTracking.onlinePlayers.set(this.ID, { name: this.getName(), server: this.server.name });
+  }
+
+  public markOffline(): void {
+    this.clearTransferCountTimeout();
+    this.globalTracking.onlinePlayers.delete(this.ID);
+  }
+
+  private beginOnlineTransfer(): void {
+    const online = this.globalTracking.onlinePlayers.get(this.ID);
+    if (!online || online.server === null) return;
+    online.server = null;
+    // A stalled destination can keep its socket open without ever confirming a join.
+    // Expire only the count. A late confirmation still restores the entry.
+    const grace = this.options.socketTimeout > 0 ? this.options.socketTimeout : 15_000;
+    this.transferCountTimeout = setTimeout(() => this.markOffline(), grace);
+    this.transferCountTimeout.unref();
+  }
+
+  private clearTransferCountTimeout(): void {
+    if (this.transferCountTimeout) {
+      clearTimeout(this.transferCountTimeout);
+      this.transferCountTimeout = undefined;
+    }
   }
 
   public handleDataSend(encodedData: Buffer): void {
@@ -638,7 +673,7 @@ class Client {
       this.preventSpawnOnJoin = false;
     }
 
-    // Client is now not connected to a server
+    this.beginOnlineTransfer();
     this.connected = false;
 
     this.server.afterClosed = () => {
@@ -786,6 +821,7 @@ class Client {
   }
 
   public disconnectFromServer(): void {
+    this.markOffline();
     this.server.setDisconnectReason(makeDisconnectReason(
       DisconnectReasonCodes.ClientLeftDimension,
       "client left dimension"
@@ -820,9 +856,10 @@ class Client {
 
   public handleClose(): void {
     this.clearForcedDisconnect();
+    this.markOffline();
+    this.server.afterClosed = null;
 
     if (!this.server.socket.destroyed) {
-      this.server.afterClosed = null;
       this.server.setDisconnectReason(makeDisconnectReason(
         DisconnectReasonCodes.ClientDisconnectedFromDimensions,
         "client disconnected from Dimensions"

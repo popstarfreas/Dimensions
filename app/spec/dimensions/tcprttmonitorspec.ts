@@ -97,6 +97,7 @@ describe("TcpRttMonitor", () => {
     beforeEach(() => {
         globalTracking = {
             names: {},
+            onlinePlayers: new Map(),
             tcpRtt: {
                 clients: {}
             }

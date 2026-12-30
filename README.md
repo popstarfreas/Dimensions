@@ -121,6 +121,8 @@ For patch updates to Terraria that break the Terraria Server version check but a
 ### REST API
 For servers that use TShock's REST API for things like terraria-servers.com to expose player counts, Dimensions provides a `restApi` option. It serves a `/v2/status`-like response with tracked Dimensions player counts and supports configurable server metadata through `restApi.response`.
 
+`/who` and `/v2/status` count a session once the game server confirms entry with packet 129. Reserving a name during login does not count as joining. A player switching dimensions stays in the total while the destination confirms entry, for up to `socketTimeout` milliseconds (15 seconds if disabled). A late confirmation restores the entry. Entering `/void`, losing the backend without a transfer, or disconnecting removes the player from the total. Server selection still uses connection counts so that pending logins contribute to load balancing.
+
 ### TCP RTT Tracking
 Dimensions can measure proxy-to-client TCP RTT with `tcpRtt`. When enabled, RTT samples can be exposed to servers, included in the REST API, and used by Dimensions' `/ping` command. This requires a supported native addon build for the platform running Dimensions.
 

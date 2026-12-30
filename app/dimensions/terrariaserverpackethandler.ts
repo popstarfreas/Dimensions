@@ -156,6 +156,9 @@ class TerrariaServerPacketHandler {
           case "WorldInfo":
             handled = this.handleWorldInfo(parsed._0);
             break;
+          case "ClientFinishConnectingToServer":
+            if (source === PacketSource.TerrariaServer) server.client.confirmWorldJoin();
+            break;
           case "PlayerSpawnSelf":
             handled = this.handleCompleteConnectionAndSpawn();
             break;
@@ -213,6 +216,7 @@ class TerrariaServerPacketHandler {
    */
   private handleDisconnect(disconnect: DisconnectPacket.t): boolean {
     const client = this.currentServer.client;
+    client.markOffline();
 
     let reason = new NetworkText(0, "Unknown Reason");
     reason = new NetworkText(disconnect.reason.mode, disconnect.reason.text);

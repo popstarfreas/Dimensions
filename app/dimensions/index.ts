@@ -64,6 +64,7 @@ class Dimensions {
 
     this.globalTracking = {
       names: {},
+      onlinePlayers: new Map(),
       tcpRtt: {
         clients: {}
       }
@@ -201,14 +202,15 @@ class Dimensions {
 
   /* Prints out the names currently used and the number of people on each Dimension */
   private printServerCounts(): void {
-    let serverKeys: string[] = Object.keys(this.servers);
-    let info = "";
-    for (let i: number = 0; i < serverKeys.length; i++) {
-      info += "[" + serverKeys[i] + ": " + this.serversDetails[serverKeys[i]].clientCount + "] ";
+    const counts = new Map<string | null, number>(Object.keys(this.servers).map(key => [key, 0]));
+    const names: string[] = [];
+    for (const { name, server } of this.globalTracking.onlinePlayers.values()) {
+      names.push(name);
+      counts.set(server, (counts.get(server) ?? 0) + 1);
     }
 
-    console.log(this.globalTracking.names);
-    console.log(info);
+    console.log(names);
+    console.log(Array.from(counts, ([server, count]) => "[" + (server ?? "transferring") + ": " + count + "]").join(" "));
   }
 
   /* Handles commands received by the subscribed Redis channel */

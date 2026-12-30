@@ -145,6 +145,7 @@ describe("ClientCommandHandler", () => {
 
         globalTracking = {
             names: {},
+            onlinePlayers: new Map(),
             tcpRtt: {
                 clients: {}
             }
@@ -216,10 +217,12 @@ describe("ClientCommandHandler", () => {
             expect(handled).toBe(false);
         });
 
-        it("should use tracked player names for who count", (done: DoneFn) => {
+        it("counts confirmed sessions and transfers, excluding reserved names and raw connections", (done: DoneFn) => {
             serversDetails.servera.clientCount = 8;
             serversDetails.serverb.clientCount = 9;
-            globalTracking.names = { one: true, two: true };
+            globalTracking.names = { one: true, two: true, pending: true };
+            globalTracking.onlinePlayers.set("id1", { name: "one", server: "servera" });
+            globalTracking.onlinePlayers.set("id2", { name: "two", server: null });
 
             const handler = (data: string) => {
                 if (data.indexOf("There are 2 players across all Dimensions") === -1) {
