@@ -297,6 +297,7 @@ class TerrariaServer {
    * event through extensions currently loaded */
   public handleClose(): void {
     this.client.connected = false;
+    if (!this.afterClosed || this.client.disconnecting) this.client.markOffline();
 
     try {
       if (this.client.countIncremented && this.client.serversDetails[this.name]) {

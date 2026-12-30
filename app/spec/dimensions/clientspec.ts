@@ -238,6 +238,7 @@ describe("client", () => {
 
         globalTracking = {
             names: {},
+            onlinePlayers: new Map(),
             tcpRtt: {
                 clients: {}
             }
@@ -286,6 +287,132 @@ describe("client", () => {
             tcpServer.close(() => done());
         } else {
             done();
+        }
+    });
+
+    const finished = Buffer.from([3, 0, PacketTypes.FinishedConnectingToServer]);
+
+    function confirmJoin(): void {
+        client.setName("Alice");
+        client.connected = true;
+        client.server.handleData(finished);
+    }
+
+    it("counts a reserved name only after a backend confirms entry, once per session", () => {
+        client.setName("Alice");
+        client.connected = true;
+        client.state = ClientState.FinishinedSendingInventory;
+        client.server.handleData(Buffer.from([3, 0, PacketTypes.CompleteConnectionAndSpawn]));
+        expect(client.getTrackedPlayerCount()).toBe(0);
+        const packet = { packetType: PacketTypes.FinishedConnectingToServer, data: finished };
+        client.server.getPacketHandler().handlePacket(client.server, packet, PacketSource.Dimensions);
+        expect(client.getTrackedPlayerCount()).toBe(0);
+        client.server.handleData(Buffer.concat([finished, finished]));
+        expect(client.getTrackedPlayerCount()).toBe(1);
+        client.setName("Renamed");
+        expect([...globalTracking.onlinePlayers.values()]).toEqual([{ name: "Renamed", server: serverA.name }]);
+        client.handleClose();
+        expect(client.getTrackedPlayerCount()).toBe(0);
+    });
+
+    it("removes a player on /void or backend loss while keeping the name reserved", () => {
+        confirmJoin();
+        globalHandlers.command.handle(globalHandlers.command.parseCommand("/void"), client);
+        expect(client.getTrackedPlayerCount()).toBe(0);
+        expect(globalTracking.names.Alice).toBeTrue();
+
+        client.server.socket = new Net.Socket();
+        confirmJoin();
+        expect(client.getTrackedPlayerCount()).toBe(1);
+        client.server.handleClose();
+        expect(client.getTrackedPlayerCount()).toBe(0);
+        expect(globalTracking.names.Alice).toBeTrue();
+        client.server.handleData(finished);
+        expect(client.getTrackedPlayerCount()).toBe(0);
+        client.handleClose();
+        expect(globalTracking.names.Alice).toBeUndefined();
+    });
+
+    it("keeps one online session through a switch and drops it if the destination closes", async () => {
+        confirmJoin();
+        const address = tcpServer.address();
+        if (!address || typeof address === "string") throw new Error("Missing test listener");
+        client.version = "Terraria329";
+        serverB.serverIP = "127.0.0.1";
+        serverB.serverPort = address.port;
+        client.server.socket.destroy();
+        client.changeServer(serverB);
+        const target = client.server.socket;
+        try {
+            expect(client.getTrackedPlayerCount()).toBe(1);
+            expect(globalTracking.onlinePlayers.get(client.ID)?.server).toBeNull();
+            await new Promise<void>((resolve, reject) => {
+                target.once("connect", resolve);
+                target.once("error", reject);
+            });
+            expect(globalTracking.onlinePlayers.get(client.ID)?.server).toBeNull();
+            client.server.handleData(finished);
+            expect(client.getTrackedPlayerCount()).toBe(1);
+            expect(globalTracking.onlinePlayers.get(client.ID)?.server).toBe(serverB.name);
+            await new Promise<void>(resolve => {
+                target.once("close", () => resolve());
+                target.destroy();
+            });
+            expect(client.getTrackedPlayerCount()).toBe(0);
+        } finally {
+            client.handleClose();
+        }
+    });
+
+    it("expires a stalled switch without closing the player and accepts a late confirmation", () => {
+        confirmJoin();
+        client.options.socketTimeout = 15000;
+        jasmine.clock().install();
+        try {
+            spyOn(client.server.socket, "destroy").and.returnValue(client.server.socket);
+            client.changeServer(serverB);
+            jasmine.clock().tick(14999);
+            expect(client.getTrackedPlayerCount()).toBe(1);
+            jasmine.clock().tick(1);
+            expect(client.getTrackedPlayerCount()).toBe(0);
+            expect(client.socket.destroyed).toBeFalse();
+            client.server.afterClosed = null;
+            client.server.name = serverB.name;
+            client.connected = true;
+            client.server.handleData(finished);
+            expect(client.getTrackedPlayerCount()).toBe(1);
+        } finally {
+            jasmine.clock().uninstall();
+            client.handleClose();
+        }
+    });
+
+    it("never counts an unsuccessful switch from the void", () => {
+        client.setName("Alice");
+        client.state = ClientState.Disconnected;
+        client.ingame = true;
+        client.changeServer(serverB);
+        expect(client.getTrackedPlayerCount()).toBe(0);
+        client.handleClose();
+        expect(client.server.afterClosed).toBeNull();
+    });
+
+    it("does not let a late close remove a replacement session with the same name", () => {
+        const admission = { replacementKey: "account/1", lockedIdentity: { name: "Alice", uuid: "" } };
+        client = new Client({ ...clientArgs, admission });
+        confirmJoin();
+        const replacement = new Client({ ...clientArgs, admission, id: uuidv4(), socket: new Net.Socket() });
+        try {
+            replacement.setName("Alice");
+            expect(client.getTrackedPlayerCount()).toBe(0);
+            replacement.connected = true;
+            replacement.server.handleData(finished);
+            client.handleClose();
+            expect(replacement.getTrackedPlayerCount()).toBe(1);
+            replacement.handleClose();
+            expect(client.getTrackedPlayerCount()).toBe(0);
+        } finally {
+            replacement.socket.destroy();
         }
     });
 

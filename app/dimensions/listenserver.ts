@@ -894,6 +894,7 @@ export class ListenServer {
   private hookSocketClose(socket: Net.Socket, client: Client): void {
     socket.once('close', () => {
       if (this.extensionSocketClosePreHandlers(socket, client)) {
+        client.markOffline();
         return;
       }
 

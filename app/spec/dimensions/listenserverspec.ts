@@ -171,6 +171,7 @@ describe("ListenServer", () => {
             options,
             globalTracking: {
                 names: {},
+                onlinePlayers: new Map(),
                 tcpRtt: {
                     clients: {}
                 }
@@ -214,6 +215,15 @@ describe("ListenServer", () => {
         } finally {
             player.destroy();
         }
+    });
+
+    it("removes a closed player even when an extension handles socket cleanup", () => {
+        const socket = makeEventSocket();
+        const client = { markOffline: jasmine.createSpy("markOffline") };
+        (listenServer as any).globalHandlers.extensions.test = { socketClosePreHandler: () => true };
+        (listenServer as any).hookSocketClose(socket, client);
+        socket.destroy();
+        expect(client.markOffline).toHaveBeenCalledTimes(1);
     });
 
     it("rejects new TCP connections while an existing player switches servers and runs disconnect hooks", async () => {

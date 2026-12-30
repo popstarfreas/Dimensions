@@ -77,10 +77,9 @@ export class ClientCommandHandler {
    * @return Whether or not the who command was handled
    */
   private handleWho(client: Client): boolean {
-    const total = client.getTrackedPlayerCount();
-
     // Try to make it come after the normal response
     setTimeout(function() {
+      const total = client.getTrackedPlayerCount();
       client.sendChatMessage(client.options.language.phrases.playerCount.replace("${total}", total.toString()));
     }, 100);
     return false;

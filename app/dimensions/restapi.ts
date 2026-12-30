@@ -232,7 +232,7 @@ class RestApi {
             ]
         };
 
-        const playerNames = Object.keys(this.globalTracking.names);
+        const playerNames = Array.from(this.globalTracking.onlinePlayers.values(), player => player.name);
 
         // This is compatible with terraria-servers.com.
         // When they fix their usage of old rest, this
